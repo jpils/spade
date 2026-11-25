@@ -16,15 +16,15 @@ use nalgebra::{ComplexField, SVector, Unit};
 type Vector15 = SVector<f64, 15>;
 
 pub struct OpSpec {
-    lattice_const: f64,
-    elements: Elements,
-    geometry: CellGeometry,
+    pub lattice_const: f64,
+    pub elements: Elements,
+    pub geometry: CellGeometry,
 }
 
 pub struct OpCtx<'a, 'b, 'c> {
-    fitted_ucs: Vec<&'a FittedSimCell>,
-    ref_uc: &'b RefCell,
-    b_site_nearest_neighbors: &'c Vec<NearestNeighbors>
+    pub fitted_ucs: Vec<&'a FittedSimCell>,
+    pub ref_uc: &'b RefCell,
+    pub b_site_nearest_neighbors: &'c Vec<NearestNeighbors>
 }
 
 #[derive(Debug, Clone)]
@@ -63,15 +63,75 @@ impl AsVector for Op {
     }
 }
 
-pub fn calculate_op<'a>(spec: &OpSpec, ctx: &'a OpCtx) -> Result<Vec<(&'a FittedSimCell, Op)>> {
-    let mut res: Vec<(&FittedSimCell, Op)> = Vec::with_capacity(ctx.fitted_ucs.len());
-    let phase_factors = phase_factors(ctx.b_site_nearest_neighbors)?;
+pub fn calculate_op<'a>(
+    spec: &OpSpec,
+    ctx: &OpCtx<'a, '_, '_>,
+) -> Result<Vec<(&'a FittedSimCell, Op)>> {
+    let phase_factors = phase_factors_for_cells(
+        &ctx.fitted_ucs,
+        ctx.b_site_nearest_neighbors,
+    )?;
 
-    for (&cell, &phase_factor) in ctx.fitted_ucs.iter().zip(phase_factors.iter()) {
-        let op_per_cell = calculate_op_for_cell(cell, ctx.ref_uc, phase_factor, spec)?;
-        res.push(op_per_cell);
-    }
-    Ok(res)
+    ctx.fitted_ucs
+        .iter()
+        .zip(phase_factors)
+        .map(|(&cell, phase_factor)| {
+            calculate_op_for_cell(
+                cell,
+                ctx.ref_uc,
+                phase_factor,
+                spec,
+            )
+        })
+        .collect()
+}
+
+pub fn phase_factors_for_cells(
+    fitted_ucs: &[&FittedSimCell],
+    b_nearest_neighbors: &[NearestNeighbors],
+) -> Result<Vec<PhaseFactor>> {
+    const TOL_SQUARED: f64 = 1e-12;
+
+    let factors = phase_factors(b_nearest_neighbors)?;
+
+    fitted_ucs
+        .iter()
+        .map(|cell| {
+            let b_atom = cell.unit_cell.cell_atoms.b
+                .first()
+                .ok_or_else(|| Error::Generic(
+                    "Fitted cell has no B-site atom".into()
+                ))?;
+
+            let matches: Vec<usize> = b_nearest_neighbors
+                .iter()
+                .enumerate()
+                .filter(|(_, nn)| {
+                    nn.reference.atom_type == b_atom.atom_type
+                        && (
+                            nn.reference.position.as_vector()
+                            - b_atom.position.as_vector()
+                        ).norm_squared() < TOL_SQUARED
+                })
+                .map(|(id, _)| id)
+                .collect();
+
+            let id = match matches.as_slice() {
+                [id] => *id,
+                [] => return Err(Error::Generic(
+                    "Could not match fitted B-site atom".into()
+                )),
+                _ => return Err(Error::Generic(
+                    "Multiple B-site matches found".into()
+                )),
+            };
+
+            let factor = factors[id];
+            factor.try_to_int()?; // Reject undefined phase factors
+
+            Ok(factor)
+        })
+        .collect()
 }
 
 pub fn phase_factors(b_nearest_neighbors: &[NearestNeighbors]) -> Result<Vec<PhaseFactor>> {
@@ -141,16 +201,18 @@ fn calculate_op_for_cell<'a>(
         0.0, -1.0, 0.0,
     ]).normalize();
 
-    let ref_uc = ref_uc.rotated_cell(&unit_quaternion);
     let centered_fitted_uc = fitted_uc
         .centered_cell()
         .rotated_cell(&unit_quaternion.conjugate());
 
     let mass_weighted_disp = match spec.geometry {
         CellGeometry::Cubic => {
-            let total_mass: f64 = spec.elements.iter().map(|e| e.get_mass()).sum();
+        let total_mass =
+            spec.elements[0].get_mass()
+            + spec.elements[1].get_mass()
+            + 3.0 * spec.elements[2].get_mass();
 
-            let mut displacements = ref_uc.displacements_from(&centered_fitted_uc)?;
+            let mut displacements = centered_fitted_uc.displacements_from(ref_uc)?;
             displacements.a
                 .iter_mut()
                 .for_each(|d| *d *= (spec.elements[0].get_mass() / total_mass).sqrt());

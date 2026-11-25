@@ -6,7 +6,7 @@ use crate::types::Vector;
 mod preprocessing;
 
 /// averages observable over z-y crosssection and returns observable profile along x axis
-pub fn crosssection_average<Obs>(
+pub fn crosssection_average_vec<Obs>(
     cell_observables: &Vec<(&FittedSimCell, Obs)>,
     threshold: f64
 ) -> BinnedObservable<Obs>
@@ -306,7 +306,7 @@ mod tests {
         ];
         let cell_observables = refs(&items);
 
-        let averaged = crosssection_average(&cell_observables, 0.1);
+        let averaged = crosssection_average_vec(&cell_observables, 0.1);
 
         assert_eq!(averaged.bins.len(), 2);
         assert_eq!(averaged.observable.len(), 2);
@@ -329,7 +329,7 @@ mod tests {
     fn crosssection_average_rejects_empty_input() {
         let cell_observables: Vec<(&FittedSimCell, Op)> = Vec::new();
 
-        crosssection_average(&cell_observables, 0.1);
+        crosssection_average_vec(&cell_observables, 0.1);
     }
 
     #[test]

@@ -3,15 +3,68 @@ use std::ops::Add;
 use crate::{cell::{AsUnitCell, UnitCellOps, reference::RefCell, simulation::{FittedSimCell, SimCell}}, observables::polarization, types::{AsVector, Matrix, Vector}};
 use crate::prelude::{Result, Error};
 use super::Observable;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Bec {
+    pub longitudinal: f64,
+    pub transversal: f64,
+}
+
+impl Bec {
+    pub fn along_x(&self) -> Matrix {
+        Matrix::from_diagonal(&Vector::new(
+            self.longitudinal,
+            self.transversal,
+            self.transversal
+        ))
+    }
+
+    pub fn along_y(&self) -> Matrix {
+        Matrix::from_diagonal(&Vector::new(
+            self.transversal,
+            self.longitudinal,
+            self.transversal
+        ))
+    }
+
+    pub fn along_z(&self) -> Matrix {
+        Matrix::from_diagonal(&Vector::new(
+            self.transversal,
+            self.transversal,
+            self.longitudinal
+        ))
+    }
+
+    pub fn isotropic(&self) -> Result<Matrix> {
+        if self.transversal != self.longitudinal {
+            return Err(Error::Generic("Longitudinal and Transverse components differ".into()));
+        }
+
+        let m = Matrix::from_diagonal(&Vector::new(
+            self.transversal,
+            self.transversal,
+            self.transversal
+        ));
+
+        Ok(m)
+    }
+}
+
+pub struct SiteBec {
+    pub a: Bec,
+    pub b: Bec,
+    pub x: Bec
+}
 
 pub struct PolarizationSpec<'a> {
-    bec: &'a Vec<Matrix>,
-    lattice_const: f64
+    pub bec: &'a SiteBec,
+    pub lattice_const: f64
 }
 
 pub struct PolarizationCtx<'a, 'b> {
-    fitted_ucs: &'a Vec<FittedSimCell>,
-    ref_uc: &'b RefCell
+    pub fitted_ucs: &'a Vec<FittedSimCell>,
+    pub ref_ucs: &'b Vec<RefCell>
 }
 
 #[derive(Clone, Debug)]
@@ -47,40 +100,70 @@ impl AsVector for Polarization {
 
 pub fn calculate_pol<'a>(
     spec: &PolarizationSpec, 
-    ctx: &'a PolarizationCtx
+    ctx: &PolarizationCtx<'a, '_>
 ) -> Result<Vec<(&'a FittedSimCell, Polarization)>> {
 
+    if ctx.fitted_ucs.len() != ctx.ref_ucs.len() {
+        return Err(Error::SizeMismatch {
+            expected: ctx.fitted_ucs.len(),
+            got: ctx.ref_ucs.len(),
+        });
+    }
+
     let mut res: Vec<(&FittedSimCell, Polarization)> = Vec::with_capacity(ctx.fitted_ucs.len());
-    for cell in ctx.fitted_ucs {
-        let polarization_per_cell = calculate_pol_for_cell(cell, ctx.ref_uc, spec.bec, spec.lattice_const)?;
+    for (cell, ref_uc) in ctx.fitted_ucs.iter().zip(ctx.ref_ucs) {
+        let polarization_per_cell = calculate_pol_for_cell(cell, ref_uc, spec.bec, spec.lattice_const)?;
         res.push(polarization_per_cell);
     }
 
     Ok(res)
 }
 
+fn local_displacements_from_ref(
+    fitted_uc: &FittedSimCell,
+    ref_uc: &RefCell,
+) -> Result<crate::types::AtomDisplacements> {
+    let q = fitted_uc.alignment.unit_quaternion;
+    fitted_uc
+        .centered_cell()
+        .rotated_cell(&q.conjugate())
+        .displacements_from(ref_uc)
+}
+
 fn calculate_pol_for_cell<'a>(
     fitted_uc: &'a FittedSimCell, 
     ref_uc: &RefCell,
-    bec: &[Matrix],
+    bec: &SiteBec,
     lattice_const: f64
 ) -> Result<(&'a FittedSimCell, Polarization)> {
 
     const ELEMENTRY_CHARGE: f64 = 1.602_176_634e-19;
     let unit_quaternion = fitted_uc.alignment.unit_quaternion;
-    let ref_uc = ref_uc.rotated_cell(&unit_quaternion);
-    let centered_fitted_uc = fitted_uc
-        .centered_cell()
-        .rotated_cell(&unit_quaternion.conjugate());
+    let displacements = local_displacements_from_ref(fitted_uc, ref_uc)?;
 
-    let displacements =  centered_fitted_uc.displacements_from(&ref_uc)?;
+    let bec_a = bec.a.isotropic()?;
+    let bec_b = bec.b.isotropic()?;
+    let bec_x = &[
+        bec.x.along_y(), 
+        bec.x.along_z(), 
+        bec.x.along_x(),
+        bec.x.along_y(), 
+        bec.x.along_z(), 
+        bec.x.along_x(),
+    ];
+
     let pol_a = displacements.a
         .iter()
-        .fold(Vector::zeros(), |acc, displacement| acc + bec[0]*displacement.as_vector());
-    let pol_b = bec[1]*displacements.b[0].as_vector();
+        .fold(Vector::zeros(), |acc, displacement| acc + bec_a*displacement.as_vector());
+
+    let pol_b = bec_b*displacements.b[0].as_vector();
+
     let pol_x = displacements.x
         .iter()
-        .fold(Vector::zeros(), |acc, displacement| acc + bec[2]*displacement.as_vector());
+        .zip(bec_x.iter())
+        .fold(Vector::zeros(), |acc, (displacement, tensor)| {
+            acc + tensor * displacement.as_vector()
+        });
     
     let mut polarization = pol_a + pol_b + pol_x;
     polarization *= ELEMENTRY_CHARGE/lattice_const.powi(3) * 1e20; // TODO converting into correct units?
@@ -159,6 +242,54 @@ mod tests {
     }
 
     #[test]
+    fn local_displacements_for_rigid_rotation_are_zero() {
+        let ref_uc = reference_cell();
+        let q = UQuaternion::from_axis_angle(&Vector::y_axis(), std::f64::consts::FRAC_PI_2);
+        let fitted_uc = FittedSimCell {
+            unit_cell: ref_uc.rotated_cell(&q).as_unit_cell().clone(),
+            alignment: CellAlignment {
+                unit_quaternion: q,
+                ref_variant: PermutationVariant::R0,
+            },
+        };
+
+        let displacements = local_displacements_from_ref(&fitted_uc, &ref_uc).unwrap();
+        for d in displacements.a.iter().chain(displacements.x.iter()) {
+            assert_vector_approx_eq(d.as_vector(), &Vector::zeros());
+        }
+        assert_vector_approx_eq(displacements.b[0].as_vector(), &Vector::zeros());
+    }
+
+    #[test]
+    fn rotated_cell_uses_local_oxygen_bec_and_returns_global_polarization() {
+        let ref_uc = reference_cell();
+        let q = UQuaternion::from_axis_angle(&Vector::y_axis(), 0.4);
+        let local_displacement = Vector::new(0.01, 0.02, 0.03);
+        let mut rotated = ref_uc.rotated_cell(&q).as_unit_cell().clone();
+        // Site 1 is -z; its BEC is longitudinal along local z.
+        rotated.cell_atoms.x[1].position += Cartesian::new(q * local_displacement);
+        let fitted_uc = FittedSimCell {
+            unit_cell: rotated,
+            alignment: CellAlignment {
+                unit_quaternion: q,
+                ref_variant: PermutationVariant::R0,
+            },
+        };
+        let bec = SiteBec {
+            a: isotropic(0.0),
+            b: isotropic(0.0),
+            x: Bec {
+                longitudinal: -5.66,
+                transversal: -2.0,
+            },
+        };
+
+        let (_, pol) = calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).unwrap();
+        let expected = q * (bec.x.along_z() * local_displacement) * CONVERSION;
+        assert_vector_approx_eq(pol.as_vector(), &expected);
+    }
+
+    #[test]
     fn calculate_pol_for_b_site_displacement() {
         let ref_uc = reference_cell();
         let mut fitted_uc = fitted_from_ref(&ref_uc);
@@ -197,32 +328,79 @@ mod tests {
     }
 
     #[test]
-    fn calculate_pol_uses_full_bec_tensor() {
+    fn bec_directional_tensors() {
+        let bec = Bec {
+            longitudinal: -5.66,
+            transversal: -2.0,
+        };
+
+        let x = Matrix::from_diagonal(&Vector::new(-5.66, -2.0, -2.0));
+        let y = Matrix::from_diagonal(&Vector::new(-2.0, -5.66, -2.0));
+        let z = Matrix::from_diagonal(&Vector::new(-2.0, -2.0, -5.66));
+
+        assert_eq!(bec.along_x(), x);
+        assert_eq!(bec.along_y(), y);
+        assert_eq!(bec.along_z(), z);
+    }
+
+    #[test]
+    fn bec_isotropic_accepts_equal_components() {
+        let bec = isotropic(2.54);
+        assert_eq!(bec.isotropic().unwrap(), Matrix::identity() * 2.54);
+    }
+
+    #[test]
+    fn bec_isotropic_rejects_unequal_components() {
+        let bec = Bec {
+            longitudinal: -5.66,
+            transversal: -2.0,
+        };
+        assert!(bec.isotropic().is_err());
+    }
+
+    #[test]
+    fn calculate_pol_uses_longitudinal_and_transversal_oxygen_bec() {
         let ref_uc = reference_cell();
-        let mut fitted_uc = fitted_from_ref(&ref_uc);
+        let displacement = Vector::new(0.01, 0.02, 0.03);
+        let bec = SiteBec {
+            a: isotropic(0.0),
+            b: isotropic(0.0),
+            x: Bec {
+                longitudinal: -5.66,
+                transversal: -2.0,
+            },
+        };
 
-        let displacement = Vector::new(0.01, 0.0, 0.0);
-        fitted_uc.unit_cell.cell_atoms.b[0].position += Cartesian::new(displacement);
+        // Cubic X-site ordering: -y, -z, -x, +y, +z, +x.
+        // Both sites on an axis use the same tensor.
+        for (site_index, longitudinal_axis) in [1, 2, 0, 1, 2, 0].into_iter().enumerate() {
+            let mut fitted_uc = fitted_from_ref(&ref_uc);
+            fitted_uc.unit_cell.cell_atoms.x[site_index].position +=
+                Cartesian::new(displacement);
 
-        let tensor = Matrix::new(
-            0.0, 2.0, 0.0,
-            3.0, 0.0, 0.0,
-            0.0, 0.0, 4.0,
-        );
+            let (_, polarization) =
+                calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).unwrap();
 
-        let bec = vec![
-            Matrix::zeros(),
-            tensor,
-            Matrix::zeros(),
-        ];
+            let mut expected = displacement * -2.0;
+            expected[longitudinal_axis] = displacement[longitudinal_axis] * -5.66;
+            expected *= CONVERSION;
 
-        let (_, polarization) =
-            calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0)
-                .unwrap();
+            assert_vector_approx_eq(polarization.as_vector(), &expected);
+        }
+    }
 
-        let expected = tensor * displacement * CONVERSION;
+    #[test]
+    fn calculate_pol_rejects_anisotropic_a_or_b_bec() {
+        let ref_uc = reference_cell();
+        let fitted_uc = fitted_from_ref(&ref_uc);
 
-        assert_vector_approx_eq(polarization.as_vector(), &expected);
+        let mut bec = isotropic_bec(2.54, 7.12, -2.0);
+        bec.a.longitudinal = 3.0;
+        assert!(calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).is_err());
+
+        let mut bec = isotropic_bec(2.54, 7.12, -2.0);
+        bec.b.transversal = 3.0;
+        assert!(calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).is_err());
     }
 
     #[test]
@@ -316,6 +494,7 @@ mod tests {
         ];
 
         let bec = isotropic_bec(1.0, 2.0, -2.0);
+        let ref_ucs = vec![reference_cell(), reference_cell(), reference_cell()];
 
         let spec = PolarizationSpec {
             bec: &bec,
@@ -324,7 +503,7 @@ mod tests {
 
         let ctx = PolarizationCtx {
             fitted_ucs: &fitted_ucs,
-            ref_uc: &ref_uc,
+            ref_ucs: &ref_ucs,
         };
 
         let results = calculate_pol(&spec, &ctx).unwrap();
@@ -357,6 +536,7 @@ mod tests {
 
         let fitted_ucs = vec![cell0, cell1, cell2];
         let bec = isotropic_bec(0.0, 2.0, 0.0);
+        let ref_ucs = vec![reference_cell(), reference_cell(), reference_cell()];
 
         let spec = PolarizationSpec {
             bec: &bec,
@@ -365,7 +545,7 @@ mod tests {
 
         let ctx = PolarizationCtx {
             fitted_ucs: &fitted_ucs,
-            ref_uc: &ref_uc,
+            ref_ucs: &ref_ucs,
         };
 
         let results = calculate_pol(&spec, &ctx).unwrap();
@@ -378,7 +558,7 @@ mod tests {
             let (_, expected) =
                 calculate_pol_for_cell(
                     &fitted_ucs[i],
-                    &ref_uc,
+                    &ref_ucs[i],
                     &bec,
                     1.0,
                 )
@@ -408,8 +588,8 @@ mod tests {
 
     #[test]
     fn calculate_pol_empty_cells() {
-        let ref_uc = reference_cell();
         let fitted_ucs: Vec<FittedSimCell> = Vec::new();
+        let ref_ucs: Vec<RefCell> = Vec::new();
         let bec = isotropic_bec(1.0, 2.0, -2.0);
 
         let spec = PolarizationSpec {
@@ -419,7 +599,7 @@ mod tests {
 
         let ctx = PolarizationCtx {
             fitted_ucs: &fitted_ucs,
-            ref_uc: &ref_uc,
+            ref_ucs: &ref_ucs,
         };
 
         let results = calculate_pol(&spec, &ctx).unwrap();
@@ -451,11 +631,18 @@ mod tests {
         }
     }
 
-    fn isotropic_bec(a: f64, b: f64, x: f64) -> Vec<Matrix> {
-        vec![
-            Matrix::identity() * a,
-            Matrix::identity() * b,
-            Matrix::identity() * x,
-        ]
+    fn isotropic(value: f64) -> Bec {
+        Bec {
+            longitudinal: value,
+            transversal: value,
+        }
+    }
+
+    fn isotropic_bec(a: f64, b: f64, x: f64) -> SiteBec {
+        SiteBec {
+            a: isotropic(a),
+            b: isotropic(b),
+            x: isotropic(x),
+        }
     }
 }

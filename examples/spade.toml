@@ -21,20 +21,6 @@ blocks = 20
 observables = ["op", "polarization"]
 
 [observables.polarization]
-bec_a = [
-    [2.56, 0.0, 0.0],
-    [0.0, 2.56, 0.0],
-    [0.0, 0.0, 2.56],
-]
-
-bec_b = [
-    [7.2, 0.0, 0.0],
-    [0.0, 7.2, 0.0],
-    [0.0, 0.0, 7.2],
-]
-
-bec_x = [
-    [-2.1, 0.0, 0.0],
-    [0.0, -5.7, 0.0],
-    [0.0, 0.0, -2.1],
-]
+bec_a = { longitudinal = 2.56, transverse = 2.56 }
+bec_b = { longitudinal = 7.2, transverse = 7.2 }
+bec_x = { longitudinal = -5.7, transverse = -2.1 }

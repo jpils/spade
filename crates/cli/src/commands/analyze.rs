@@ -1,12 +1,14 @@
 use std::{cmp::min_by, path::PathBuf};
 
-use crate::args::AnalyzeArgs;
+use crate::{args::AnalyzeArgs, commands::analyze::observables::calculate_observables};
 use crate::config::ConfigSpec;
 
 use anyhow::{Context, Error, Ok, Result};
 use serde::de;
 use spade_core::{cell::{AsUnitCell, CellGeometry, UnitCellOps, reference::RefCellBuilder, simulation::{FittedSimCell, SimCell, SimCellBuilder}}, classification::{descriptor::{BDescriptor, BDescriptors, DescribedCell, calculate_descriptors}, kmeans::{Clusters, descriptor_closest_to_domain_center, k_means}}, geometry::{self, NearestNeighbors, cartesian_to_direct, n_nearest_neighbors}, optimization::{GradientDescentCtx, gradient_descent}, parser::Parser, types::{AsVector, Atom, Atoms, CartAtom, CartAtoms, Cartesian, CellAlignment, CoordinatesType, DWType, Direct, DirectAtom, DirectAtoms, Elements, Matrix, PermutationVariant, ReadResult, SupercellAtoms, UQuaternion, Vector, Vectors}};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+mod observables;
 
 pub(crate) fn run(
     spec: &ConfigSpec, 
@@ -49,6 +51,19 @@ pub(crate) fn run(
             domain_seed_ids, 
             spec
         )?;
+
+        let observables = observables::calculate_observables(
+            &fitted_cells, 
+            &nearest_neighbors.b_b_nns, 
+            spec
+        )?;
+
+        let observables_cross = observables::cross_section_avg(
+            observables,
+            &fitted_cells,
+            spec.analysis.statistics.crosssection_bin_threshold.unwrap_or(1.0)
+        );
+
     }
 
     Ok(())
@@ -125,6 +140,7 @@ fn build_simulation_cells(
             .atoms(atoms.clone())
             .elements(elements.clone())
             .geometry(geometry)
+            .cell_matrix(frame.cell_matrix)
             .dw_type(dw_type);
         
         let sim_cell = sim_cell_builder.build()
@@ -223,7 +239,7 @@ fn find_domain_seeds_ids(
                 )
                 .map(|desc| desc.b_descriptor.reference_b_atom.position.as_vector().x)?;
 
-            Some((max_x - min_x) / 2.0)
+            Some((max_x + min_x) / 2.0)
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| anyhow::anyhow!("Finding Domain seeds: Clusters are empty"))?;
@@ -410,6 +426,8 @@ fn find_first_permutation(seed_cell: &SimCell, spec: &ConfigSpec) -> Result<(Per
         Ok(variant)
     };
 
+    let seed_cell = seed_cell.centered_cell();
+
     let perm_dists = (0..4).into_iter()
         .map(|id| {
             let ref_cell = RefCellBuilder::new()
@@ -417,11 +435,13 @@ fn find_first_permutation(seed_cell: &SimCell, spec: &ConfigSpec) -> Result<(Per
                 .permutation_variant(get_permutation_variant(id)?)
                 .lattice_constant(spec.cell.lattice_constant)
                 .elements(spec.cell.elements.clone().into())
+                .tilt_axis(Vector::z_axis())
+                .tilt_angle(3.0_f64.to_radians())
                 .build()?;
 
             let grad_ctx = GradientDescentCtx {
                 reference_uc: &ref_cell,
-                centered_simulation_uc: &seed_cell.centered_cell(),
+                centered_simulation_uc: &seed_cell,
                 lattice_const: spec.cell.lattice_constant,
                 init_quaternion: UQuaternion::identity(),
                 max_iter_gradient_descent: spec.analysis.fitting.max_iter
@@ -439,8 +459,8 @@ fn find_first_permutation(seed_cell: &SimCell, spec: &ConfigSpec) -> Result<(Per
             let displacements = seed_cell.as_unit_cell()
                 .displacements_from(rotated_ref_cell.as_unit_cell())?;
 
-            let avg_y_dist = displacements.x[0].as_vector().norm_squared()
-                + displacements.x[3].as_vector().norm_squared() 
+            let avg_y_dist = (displacements.x[0].as_vector().norm_squared()
+                + displacements.x[3].as_vector().norm_squared())
                 / 2.0;
 
             Ok((id, avg_y_dist, uqaternion))

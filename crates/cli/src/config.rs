@@ -2,7 +2,7 @@ use std::{fmt::format, fs, path::{Path, PathBuf}};
 use anyhow::{Result, Context};
 
 use serde::Deserialize;
-use spade_core::{cell::CellGeometry, observables::ObservableKind, parser::Parser, types::{DWType, Element, Matrix}};
+use spade_core::{cell::CellGeometry, observables::{ObservableKind, polarization::Bec}, parser::Parser, types::{DWType, Element, Matrix}};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ConfigSpec {
@@ -69,22 +69,7 @@ pub(crate) struct Observables {
 
 #[derive(Deserialize, Debug)]
 pub(crate) struct Polarization {
-    #[serde(deserialize_with = "deserialize_matrix")]
-    pub(crate) bec_a: Matrix,
-
-    #[serde(deserialize_with = "deserialize_matrix")]
-    pub(crate) bec_b: Matrix,
-
-    #[serde(deserialize_with = "deserialize_matrix")]
-    pub(crate) bec_x: Matrix,
-}
-
-fn deserialize_matrix<'de, D>(
-    deserializer: D
-) -> Result<Matrix, D::Error> 
-where D: serde::Deserializer<'de>,
-{
-    let rows = <[[f64; 3]; 3]>::deserialize(deserializer)?;
-
-    Ok(Matrix::from_fn(|i, j| rows[i][j]))
+    pub(crate) bec_a: Bec,
+    pub(crate) bec_b: Bec,
+    pub(crate) bec_x: Bec,
 }
