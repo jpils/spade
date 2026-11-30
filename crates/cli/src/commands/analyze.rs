@@ -1,14 +1,18 @@
 use std::{cmp::min_by, path::PathBuf};
 
+use crate::commands::analyze::observables::BinnedObservableResult;
 use crate::{args::AnalyzeArgs, commands::analyze::observables::calculate_observables};
 use crate::config::ConfigSpec;
 
 use anyhow::{Context, Error, Ok, Result};
 use serde::de;
-use spade_core::{cell::{AsUnitCell, CellGeometry, UnitCellOps, reference::RefCellBuilder, simulation::{FittedSimCell, SimCell, SimCellBuilder}}, classification::{descriptor::{BDescriptor, BDescriptors, DescribedCell, calculate_descriptors}, kmeans::{Clusters, descriptor_closest_to_domain_center, k_means}}, geometry::{self, NearestNeighbors, cartesian_to_direct, n_nearest_neighbors}, optimization::{GradientDescentCtx, gradient_descent}, parser::Parser, types::{AsVector, Atom, Atoms, CartAtom, CartAtoms, Cartesian, CellAlignment, CoordinatesType, DWType, Direct, DirectAtom, DirectAtoms, Elements, Matrix, PermutationVariant, ReadResult, SupercellAtoms, UQuaternion, Vector, Vectors}};
+use spade_core::{cell::{AsUnitCell, CellGeometry, UnitCellOps, reference::RefCellBuilder, simulation::{FittedSimCell, SimCell, SimCellBuilder}}, classification::{descriptor::{BDescriptor, BDescriptors, DescribedCell, calculate_descriptors}, kmeans::{Clusters, descriptor_closest_to_domain_center, k_means}}, geometry::{self, NearestNeighbors, cartesian_to_direct, n_nearest_neighbors}, optimization::grad_descent::{GradientDescentCtx, gradient_descent}, parser::Parser, types::{AsVector, Atom, Atoms, CartAtom, CartAtoms, Cartesian, CellAlignment, CoordinatesType, DWType, Direct, DirectAtom, DirectAtoms, Elements, Matrix, PermutationVariant, ReadResult, SupercellAtoms, UQuaternion, Vector, Vectors}};
+use spade_core::optimization::kabsch::{self, kabsch};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 mod observables;
+mod averaging;
+mod output;
 
 pub(crate) fn run(
     spec: &ConfigSpec, 
@@ -17,6 +21,8 @@ pub(crate) fn run(
 
     let data = read_data(&spec.io.file, spec.io.format)?;
     
+    let mut profiles: Vec<Vec<BinnedObservableResult>> = Vec::with_capacity(data.len());
+
     for frame in data {
         let positions = positions_to_direct(&frame)?;
 
@@ -58,13 +64,16 @@ pub(crate) fn run(
             spec
         )?;
 
-        let observables_cross = observables::cross_section_avg(
+        let observables_cross_avg = observables::cross_section_avg(
             observables,
             &fitted_cells,
             spec.analysis.statistics.crosssection_bin_threshold.unwrap_or(1.0)
         );
-
+        
+        profiles.push(observables_cross_avg);
     }
+
+    let avg_obs = averaging::block_averages(profiles, spec)?;
 
     Ok(())
 }
@@ -325,22 +334,7 @@ fn fit_cubic_twin(
             .build()?;
 
         for cell in cluster.described_cells {
-            let grad_ctx = GradientDescentCtx {
-                reference_uc: &ref_cell,
-                centered_simulation_uc: &cell.cell.centered_cell(),
-                lattice_const: spec.cell.lattice_constant,
-                init_quaternion: init_q,
-                max_iter_gradient_descent: spec.analysis.fitting.max_iter
-                    .unwrap_or(100),
-                max_iter_line_search: spec.analysis.fitting.max_iter_line_search
-                    .unwrap_or(10),
-                step_size: spec.analysis.fitting.step_size
-                    .unwrap_or(0.01),
-                max_step_size_adjustments: spec.analysis.fitting.max_step_size_adjustments
-                    .unwrap_or(4)
-            };
-            
-            let q = gradient_descent(&grad_ctx)?;
+            let q = kabsch(&ref_cell, &cell.cell.centered_cell())?;
 
             let mut cell = cell;
             cell.cell.reorder_x_sites(&q)?;
@@ -439,22 +433,7 @@ fn find_first_permutation(seed_cell: &SimCell, spec: &ConfigSpec) -> Result<(Per
                 .tilt_angle(3.0_f64.to_radians())
                 .build()?;
 
-            let grad_ctx = GradientDescentCtx {
-                reference_uc: &ref_cell,
-                centered_simulation_uc: &seed_cell,
-                lattice_const: spec.cell.lattice_constant,
-                init_quaternion: UQuaternion::identity(),
-                max_iter_gradient_descent: spec.analysis.fitting.max_iter
-                    .unwrap_or(100),
-                max_iter_line_search: spec.analysis.fitting.max_iter_line_search
-                    .unwrap_or(10),
-                step_size: spec.analysis.fitting.step_size
-                    .unwrap_or(0.01),
-                max_step_size_adjustments: spec.analysis.fitting.max_step_size_adjustments
-                    .unwrap_or(4)
-            };
-
-            let uqaternion = gradient_descent(&grad_ctx)?;
+            let uqaternion = kabsch(&ref_cell, &seed_cell)?;
             let rotated_ref_cell = ref_cell.rotated_cell(&uqaternion);
             let displacements = seed_cell.as_unit_cell()
                 .displacements_from(rotated_ref_cell.as_unit_cell())?;

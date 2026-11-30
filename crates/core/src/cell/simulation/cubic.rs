@@ -2,27 +2,27 @@ use super::{geometry, BuildContext, Result, UnitCell, UnitCellAtoms, Elements, A
 use crate::{cell::simulation::SimCell, error::Error, types::{AsVector, Atom, CartAtom, CartAtoms, Cartesian, DWSide, Direct, DirectAtoms, UQuaternion}};
 
 pub(super) fn build_cell(ctx: BuildContext) -> Result<SimCell> {
-    let atoms_dir = ctx.atoms.clone();
+    let mut atoms = unwrap_around_b(ctx)?;
 
-    let com = compute_com(&atoms_dir)?;
-    let com_cart = geometry::direct_to_cartesian(com, ctx.cell_matrix);
+    let com = compute_com(&atoms)?;
 
-    let atoms_com_frame = com_frame_cart(atoms_dir, com, ctx.cell_matrix)?;
-    let atoms_split = split_atoms(atoms_com_frame, ctx.elements)?;
+    for atom in &mut atoms {
+        atom.position -= com;
+    }
+
+    let atoms_split = split_atoms(atoms, ctx.elements)?;
     let (a_site, b_site, x_site) = sort_atoms(atoms_split, ctx.dw_type)?;
 
     let uc_atoms = UnitCellAtoms {
-        a: global_frame(a_site, com_cart),
-        b: global_frame(b_site, com_cart),
-        x: global_frame(x_site, com_cart)
+        a: global_frame(a_site, com),
+        b: global_frame(b_site, com),
+        x: global_frame(x_site, com),
     };
 
-    let uc = UnitCell {
+    Ok(SimCell(UnitCell {
         cell_atoms: uc_atoms,
-        center_of_mass: com_cart,
-    };
-
-    Ok(SimCell(uc))
+        center_of_mass: com,
+    }))
 }
 
 pub(super) fn reorder_x_sites(
@@ -96,6 +96,30 @@ pub(super) fn reorder_x_sites(
     Ok(())
 }
 
+fn unwrap_around_b(ctx: BuildContext) -> Result<CartAtoms> {
+    let b_atom = ctx.atoms
+        .iter()
+        .find(|atom| atom.atom_type == Some(ctx.elements[1]))
+        .ok_or_else(|| Error::Generic("Missing B-site atom".into()))?;
+
+    let b_pos = b_atom.position;
+    let b_cart = geometry::direct_to_cartesian(b_pos, ctx.cell_matrix);
+
+    ctx.atoms
+        .iter()
+        .map(|atom| {
+            let delta = atom.position - b_pos;
+            let delta = geometry::wrap_vector(&delta)?;
+            let delta_cart =
+                geometry::direct_to_cartesian(delta, ctx.cell_matrix);
+
+            Ok(CartAtom {
+                atom_type: atom.atom_type,
+                position: b_cart + delta_cart,
+            })
+        })
+        .collect()
+}
 
 fn global_frame(mut atoms: CartAtoms, com: Cartesian) -> CartAtoms {
     for atom in &mut atoms {
@@ -105,17 +129,32 @@ fn global_frame(mut atoms: CartAtoms, com: Cartesian) -> CartAtoms {
     atoms
 }
 
-fn compute_com(atoms: &DirectAtoms) -> Result<Direct> {
+fn compute_com(atoms: &CartAtoms) -> Result<Cartesian> {
     let (weighted_sum, total_mass) = atoms
         .iter()
-        .try_fold((Direct::new(Vector::zeros())?, 0.0), |(acc_weighted_sum, acc_total_mass), atom| {
-            let mass = atom.atom_type
-                .ok_or_else(|| Error::Generic("Atom type is set to None".into()))?
-                .get_mass();
-            Ok::<_, Error>((acc_weighted_sum + atom.position * mass, acc_total_mass + mass))
-        })?;
+        .try_fold(
+            (Vector::zeros(), 0.0),
+            |(sum, total_mass), atom| {
+                let mass = atom.atom_type
+                    .ok_or_else(|| Error::Generic(
+                        "Atom type is set to None".into()
+                    ))?
+                    .get_mass();
 
-    Ok(weighted_sum/total_mass)
+                Ok::<_, Error>((
+                    sum + atom.position.as_vector() * mass,
+                    total_mass + mass,
+                ))
+            },
+        )?;
+
+    if total_mass <= 0.0 {
+        return Err(Error::Generic(
+            "Total mass must be positive".into()
+        ));
+    }
+
+    Ok(Cartesian::new(weighted_sum / total_mass))
 }
 
 fn split_atoms(atoms: CartAtoms, elements: &Elements) -> Result<(CartAtoms, CartAtoms, CartAtoms)> {
@@ -226,12 +265,19 @@ fn get_x_site_sequence(mut pairs: Vec<(CartAtom, CartAtom)>) -> Result<CartAtoms
     let y_pair_id = get_pair_id(&pairs, Cartesian::new(Vector::y()))?;
     let y_pair = pairs.swap_remove(y_pair_id);
 
+    let (y_neg, y_pos) =
+        if y_pair.0.position.as_vector().y < y_pair.1.position.as_vector().y {
+            (y_pair.0, y_pair.1)
+        } else {
+            (y_pair.1, y_pair.0)
+        };
+
     let x_pair_id = get_pair_id(&pairs, Cartesian::new(Vector::new(1.0, 0.0, -1.0)))?;
     let x_pair = pairs.swap_remove(x_pair_id);
 
     let z_pair = pairs.remove(0);
 
-    let mut x_site_atoms = vec![y_pair.0, x_pair.0, z_pair.0, y_pair.1, x_pair.1, z_pair.1];
+    let mut x_site_atoms = vec![y_neg, x_pair.0, z_pair.0, y_pos, x_pair.1, z_pair.1];
 
     Ok(x_site_atoms)
 }

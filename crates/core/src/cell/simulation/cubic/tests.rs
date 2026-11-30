@@ -52,22 +52,22 @@ fn test_global_frame() {
 
 #[test]
 fn test_compute_com() {
-    let atoms: DirectAtoms = atoms_cart()
-        .into_iter()
-        .map(|atom| Atom {
-            atom_type: atom.atom_type,
-            position: Direct::new(*atom.position.as_vector()).unwrap(),
-        })
-        .collect();
-    let a_site = atoms
-        .iter()
-        .filter(|atom| atom.atom_type == Some(Element::Sr))
-        .collect::<Vec<_>>();
+    let atoms = atoms_cart();
 
     let com = compute_com(&atoms).unwrap();
-    let eps = Vector::new(f64::EPSILON, f64::EPSILON, f64::EPSILON);
 
-    assert!(*com.as_vector() > com.as_vector()-eps && *com.as_vector() < com.as_vector()+eps);
+    let expected = atoms
+        .iter()
+        .fold(Vector::zeros(), |acc, atom| {
+            let mass = atom.atom_type.unwrap().get_mass();
+            acc + atom.position.as_vector() * mass
+        })
+        / atoms
+            .iter()
+            .map(|atom| atom.atom_type.unwrap().get_mass())
+            .sum::<f64>();
+
+    assert!((com.as_vector() - expected).norm() < 1e-12);
 }
 
 #[test]

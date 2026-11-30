@@ -15,7 +15,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
-    Ananlyze(AnalyzeArgs)
+    Analyze(AnalyzeArgs)
 }
 
 #[derive(Args, Debug)]

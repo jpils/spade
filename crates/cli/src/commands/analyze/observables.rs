@@ -10,7 +10,7 @@ use spade_core::{cell::simulation::FittedSimCell, observables::{self, Observable
 
 use crate::config::{ConfigSpec};
 
-pub(super) enum CrossObservableResult {
+pub(super) enum BinnedObservableResult {
     OP(BinnedObservable<Op>), 
     Polarization(BinnedObservable<Polarization>),
 }
@@ -57,18 +57,18 @@ pub(super) fn cross_section_avg(
     observables: Vec<ObservableResult>,
     fitted_cells: &Vec<FittedSimCell>,
     threshold: f64
-) -> Vec<CrossObservableResult> {
+) -> Vec<BinnedObservableResult> {
 
-    let mut binned_obs: Vec<CrossObservableResult> = Vec::with_capacity(fitted_cells.len());
+    let mut binned_obs: Vec<BinnedObservableResult> = Vec::with_capacity(fitted_cells.len());
     for res in observables {
         let binned = match res {
             ObservableResult::OP(op) => {
                 let binned_op = crosssection_average_vec(&op, threshold);
-                CrossObservableResult::OP(binned_op)
+                BinnedObservableResult::OP(binned_op)
             }
             ObservableResult::Polarization(pol) => {
                 let binned_pol = crosssection_average_vec(&pol, threshold);
-                CrossObservableResult::Polarization(binned_pol)
+                BinnedObservableResult::Polarization(binned_pol)
             }
             _ => todo!() 
         };
