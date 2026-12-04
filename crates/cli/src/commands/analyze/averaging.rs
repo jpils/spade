@@ -7,14 +7,29 @@ pub(super) fn block_averages(
     spec: &ConfigSpec,
 ) -> Result<Vec<BinnedObservableResult>> {
 
-    let n_blocks = spec.observables.observables.len();
-    
-    let mut grouped_by_obs: Vec<Vec<BinnedObservableResult>> = 
-        (0..n_blocks).into_iter()
-            .map(|_| Vec::with_capacity(frame_observables.len()))
+    let n_observables = spec.observables.observables.len();
+    let n_blocks = spec.analysis.statistics.blocks;
+    let n_frames = frame_observables.len();
+
+    anyhow::ensure!(n_blocks > 0, "Number of blocks must be positive");
+    anyhow::ensure!(n_frames > 0, "No frames to average");
+    anyhow::ensure!(
+        n_frames % n_blocks == 0,
+        "Number of frames ({n_frames}) must be divisible by number of blocks ({n_blocks})"
+    );
+
+    let mut grouped_by_obs: Vec<Vec<BinnedObservableResult>> =
+        (0..n_observables)
+            .map(|_| Vec::with_capacity(n_frames))
             .collect();
 
-    for frame in frame_observables {
+    for (frame_id, frame) in frame_observables.into_iter().enumerate() {
+        anyhow::ensure!(
+            frame.len() == n_observables,
+            "Frame {frame_id}: expected {n_observables} observables, got {}",
+            frame.len()
+        );
+
         for (obs_id, obs) in frame.into_iter().enumerate() {
             grouped_by_obs[obs_id].push(obs);
         }

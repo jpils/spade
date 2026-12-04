@@ -41,17 +41,13 @@ pub(crate) struct Cell {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Analysis {
-    pub(crate) fitting: Fitting,
-    pub(crate) statistics: Statistics
+    pub(crate) clustering: Clustering,
+    pub(crate) statistics: Statistics,
 }
 
-#[derive(Deserialize, Debug)]
-pub(crate) struct Fitting {
-    pub(crate) step_size: Option<f64>,
-    pub(crate) max_iter: Option<usize>,
-    pub(crate) max_iter_line_search: Option<usize>,
-    pub(crate) max_step_size_adjustments: Option<usize>,
-    pub(crate) n_clusters: Option<usize>
+#[derive(Debug, Deserialize)]
+pub(crate) struct Clustering {
+    pub(crate) n_clusters: Option<usize>,
 }
 
 #[derive(Deserialize, Debug)]

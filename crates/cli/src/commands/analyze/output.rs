@@ -6,13 +6,40 @@ use std::{
 
 use anyhow::{ensure, Result};
 use spade_core::{
-    observables::BinnedObservable,
+    observables::{BinnedObservable, Observable},
     types::AsVector,
 };
 
 use crate::{commands::analyze::BinnedObservableResult, config::ConfigSpec};
 
-fn write_profile<Obs: AsVector>(
+pub(super) fn save_results(
+    results: &[BinnedObservableResult],
+    spec: &ConfigSpec,
+) -> Result<()> {
+    let out_dir = spec
+        .io
+        .out_dir
+        .as_deref()
+        .unwrap_or(Path::new("res"));
+
+    std::fs::create_dir_all(out_dir)?;
+
+    for result in results {
+        match result {
+            BinnedObservableResult::OP(profile) => {
+                write_profile(&out_dir.join("op.csv"), profile)?;
+            }
+
+            BinnedObservableResult::Polarization(profile) => {
+                write_profile(&out_dir.join("polarization.csv"), profile)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn write_profile<Obs: AsVector + Observable>(
     path: &Path,
     profile: &BinnedObservable<Obs>,
 ) -> Result<()> {
@@ -39,29 +66,3 @@ fn write_profile<Obs: AsVector>(
     Ok(())
 }
 
-fn save_results(
-    results: &[BinnedObservableResult],
-    spec: &ConfigSpec,
-) -> Result<()> {
-    let out_dir = spec
-        .io
-        .out_dir
-        .as_deref()
-        .unwrap_or(Path::new("res"));
-
-    std::fs::create_dir_all(out_dir)?;
-
-    for result in results {
-        match result {
-            BinnedObservableResult::OP(profile) => {
-                write_profile(&out_dir.join("op.csv"), profile)?;
-            }
-
-            BinnedObservableResult::Polarization(profile) => {
-                write_profile(&out_dir.join("polarization.csv"), profile)?;
-            }
-        }
-    }
-
-    Ok(())
-}

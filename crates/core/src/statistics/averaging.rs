@@ -3,7 +3,7 @@ use crate::{cell::simulation::FittedSimCell, types::AsVector};
 use crate::prelude::{Result, Error};
 use crate::types::Vector;
 
-mod preprocessing;
+pub mod preprocessing;
 
 /// averages observable over z-y crosssection and returns observable profile along x axis
 pub fn crosssection_average_vec<Obs>(
@@ -36,10 +36,46 @@ pub fn block_average<Obs>( // TODO check function again & refactor
 where
     Obs: Observable + AsVector + From<Vector>
 {
-    assert!(!profiles.is_empty(), "avg_observables is empty");
+
+    if profiles.is_empty() {
+        return Err(Error::Generic("No profiles to average".into()));
+    }
 
     if n_blocks == 0 {
         return Err(Error::Generic("Number of blocks is set to 0".into()))
+    }
+
+    let expected_len = profiles[0].bins.len();
+
+    if expected_len == 0 {
+        return Err(Error::Generic("Profiles contain no bins".into()));
+    }
+
+    for (frame_id, profile) in profiles.iter().enumerate() {
+        if profile.bins.len() != profile.observable.len() {
+            return Err(Error::Generic(format!(
+                "Frame {frame_id}: bin and observable counts differ"
+            )));
+        }
+
+        if profile.bins.len() != expected_len {
+            return Err(Error::Generic(format!(
+                "Frame {frame_id}: expected {expected_len} bins, got {}",
+                profile.bins.len()
+            )));
+        }
+
+        if !profile.bins.iter().all(|x| x.is_finite()) {
+            return Err(Error::Generic(format!(
+                "Frame {frame_id}: non-finite bin positions"
+            )));
+        }
+
+        if !profile.bins.windows(2).all(|w| w[0] < w[1]) {
+            return Err(Error::Generic(format!(
+                "Frame {frame_id}: bin positions are not strictly increasing"
+            )));
+        }
     }
 
     if !profiles.len().is_multiple_of(n_blocks) {
@@ -423,15 +459,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "avg_observables is empty")]
     fn block_average_rejects_empty_profiles() {
         let profiles: Vec<BinnedObservable<Op>> = Vec::new();
 
-        let _ = block_average(&profiles, 1);
+        assert!(block_average(&profiles, 1).is_err());
     }
 
     #[test]
-    #[ignore = "Profile lengths are not yet validated"]
     fn block_average_rejects_inconsistent_profile_lengths() {
         let profiles = vec![
             profile(

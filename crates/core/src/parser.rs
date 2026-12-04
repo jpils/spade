@@ -5,10 +5,10 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Debug)]
 pub enum Parser {
-    #[serde(rename = "xdatcar", alias = "XDTACAR", alias = "Xdatcar")]
+    #[serde(rename = "poscar", alias = "POSCAR", alias = "Poscar")]
     Poscar,
 
-    #[serde(rename = "porcar", alias = "POSCAR", alias = "Poscar")]
+    #[serde(rename = "xdatcar", alias = "XDTACAR", alias = "Xdatcar")]
     Xdatcar,
 }
 

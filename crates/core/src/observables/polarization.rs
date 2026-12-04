@@ -8,43 +8,43 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Bec {
     pub longitudinal: f64,
-    pub transversal: f64,
+    pub transverse: f64,
 }
 
 impl Bec {
     pub fn along_x(&self) -> Matrix {
         Matrix::from_diagonal(&Vector::new(
             self.longitudinal,
-            self.transversal,
-            self.transversal
+            self.transverse,
+            self.transverse
         ))
     }
 
     pub fn along_y(&self) -> Matrix {
         Matrix::from_diagonal(&Vector::new(
-            self.transversal,
+            self.transverse,
             self.longitudinal,
-            self.transversal
+            self.transverse
         ))
     }
 
     pub fn along_z(&self) -> Matrix {
         Matrix::from_diagonal(&Vector::new(
-            self.transversal,
-            self.transversal,
+            self.transverse,
+            self.transverse,
             self.longitudinal
         ))
     }
 
     pub fn isotropic(&self) -> Result<Matrix> {
-        if self.transversal != self.longitudinal {
+        if self.transverse != self.longitudinal {
             return Err(Error::Generic("Longitudinal and Transverse components differ".into()));
         }
 
         let m = Matrix::from_diagonal(&Vector::new(
-            self.transversal,
-            self.transversal,
-            self.transversal
+            self.transverse,
+            self.transverse,
+            self.transverse
         ));
 
         Ok(m)
@@ -154,7 +154,7 @@ fn calculate_pol_for_cell<'a>(
 
     let pol_a = displacements.a
         .iter()
-        .fold(Vector::zeros(), |acc, displacement| acc + bec_a*displacement.as_vector());
+        .fold(Vector::zeros(), |acc, displacement| acc + bec_a*displacement.as_vector()) / 8.0;
 
     let pol_b = bec_b*displacements.b[0].as_vector();
 
@@ -163,7 +163,7 @@ fn calculate_pol_for_cell<'a>(
         .zip(bec_x.iter())
         .fold(Vector::zeros(), |acc, (displacement, tensor)| {
             acc + tensor * displacement.as_vector()
-        });
+        }) / 2.0;
     
     let mut polarization = pol_a + pol_b + pol_x;
     polarization *= ELEMENTRY_CHARGE/lattice_const.powi(3) * 1e20; // TODO converting into correct units?
@@ -280,7 +280,7 @@ mod tests {
             b: isotropic(0.0),
             x: Bec {
                 longitudinal: -5.66,
-                transversal: -2.0,
+                transverse: -2.0,
             },
         };
 
@@ -331,7 +331,7 @@ mod tests {
     fn bec_directional_tensors() {
         let bec = Bec {
             longitudinal: -5.66,
-            transversal: -2.0,
+            transverse: -2.0,
         };
 
         let x = Matrix::from_diagonal(&Vector::new(-5.66, -2.0, -2.0));
@@ -353,7 +353,7 @@ mod tests {
     fn bec_isotropic_rejects_unequal_components() {
         let bec = Bec {
             longitudinal: -5.66,
-            transversal: -2.0,
+            transverse: -2.0,
         };
         assert!(bec.isotropic().is_err());
     }
@@ -367,7 +367,7 @@ mod tests {
             b: isotropic(0.0),
             x: Bec {
                 longitudinal: -5.66,
-                transversal: -2.0,
+                transverse: -2.0,
             },
         };
 
@@ -399,7 +399,7 @@ mod tests {
         assert!(calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).is_err());
 
         let mut bec = isotropic_bec(2.54, 7.12, -2.0);
-        bec.b.transversal = 3.0;
+        bec.b.transverse = 3.0;
         assert!(calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).is_err());
     }
 
@@ -634,7 +634,7 @@ mod tests {
     fn isotropic(value: f64) -> Bec {
         Bec {
             longitudinal: value,
-            transversal: value,
+            transverse: value,
         }
     }
 

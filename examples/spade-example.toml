@@ -1,0 +1,26 @@
+[io]
+file = "poscar_example"
+format = "POSCAR"
+out_dir = "res/poscar_example"
+
+[cell]
+geometry = "Cubic"
+dw_type = "HT"
+lattice_constant = 3.8656
+elements = ["Sr", "Ti", "O"]
+
+[analysis.clustering]
+n_clusters = 2
+
+[analysis.statistics]
+blocks = 1
+crosssection_bin_threshold = 1.0
+sliding_window = [10, 5]
+
+[observables]
+observables = ["OP", "Polarization"]
+
+[observables.polarization]
+bec_a = { longitudinal = 2.54, transverse = 2.54 }
+bec_b = { longitudinal = 7.12, transverse = 7.12 }
+bec_x = { longitudinal = -5.66, transverse = -2.0 }

@@ -59,7 +59,7 @@ pub(super) fn cross_section_avg(
     threshold: f64
 ) -> Vec<BinnedObservableResult> {
 
-    let mut binned_obs: Vec<BinnedObservableResult> = Vec::with_capacity(fitted_cells.len());
+    let mut binned_obs: Vec<BinnedObservableResult> = Vec::with_capacity(observables.len());
     for res in observables {
         let binned = match res {
             ObservableResult::OP(op) => {
@@ -75,7 +75,7 @@ pub(super) fn cross_section_avg(
 
         binned_obs.push(binned);
     }
-    todo!()
+    binned_obs
 }
 
 fn calculate_op<'a>(
@@ -154,4 +154,3 @@ fn calculate_pol<'a>(
 
     Ok(ObservableResult::Polarization(polarization))
 }
-

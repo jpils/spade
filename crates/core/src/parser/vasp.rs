@@ -17,7 +17,12 @@ pub fn read_poscar<P: AsRef<Path>>(filepath: P) -> Result<Vec<ReadResult>> {
         .ok_or_else(|| Error::Format("File is empty".into()))?;
 
     let header = read_config_header(&mut lines)?;
-    let positions = read_positions(header.atom_count, &mut lines)?;
+    let positions = read_positions(
+        header.atom_count,
+        &mut lines,
+        header.coordinate_type,
+        header.scaling_factor,
+    )?;
     let res = ReadResult { 
         positions, 
         element_count: header.n_atoms_per_element,
@@ -41,18 +46,43 @@ pub fn read_xdatcar<P: AsRef<Path>>(filepath: P) -> Result<Vec<ReadResult>> {
 
     let mut res: Vec<ReadResult> = Vec::new();
     let header = read_config_header(&mut lines)?;
+
     loop {
-        let positions = read_positions(header.atom_count, &mut lines)?;
-        res.push(
-            ReadResult { 
-                positions, 
-                element_count: header.n_atoms_per_element.clone(),
-                cell_matrix: header.cell_matrix, 
-                coordinate_type: header.coordinate_type 
+        let positions = read_positions(
+            header.atom_count,
+            &mut lines,
+            header.coordinate_type,
+            header.scaling_factor,
+        )?;
+
+        res.push(ReadResult {
+            positions,
+            element_count: header.n_atoms_per_element.clone(),
+            cell_matrix: header.cell_matrix,
+            coordinate_type: header.coordinate_type,
         });
 
-        if lines.next().transpose()?.is_none() { // skip config number and check if EOF
+        // Read the next configuration header, or stop at EOF.
+        let Some(next_line) = lines.next().transpose()? else {
             break;
+        };
+
+        if !next_line.contains("configuration=") {
+            return Err(Error::Format(format!(
+                "Expected XDATCAR configuration header, got: {next_line}"
+            )));
+        }
+
+        let next_coordinate_type = next_line
+            .split_whitespace()
+            .next()
+            .ok_or_else(|| Error::Format("Empty XDATCAR header".into()))?
+            .parse::<CoordinatesType>()?;
+
+        if next_coordinate_type != header.coordinate_type {
+            return Err(Error::Format(
+                "XDATCAR coordinate type changed between frames".into()
+            ));
         }
     }
 
@@ -65,7 +95,7 @@ struct ConfigHeader {
     atom_count: usize,
     cell_matrix: Matrix,
     coordinate_type: CoordinatesType,
-    _scaling_factor: f64,
+    scaling_factor: f64,
 }
 
 fn read_config_header(lines: &mut Lines<BufReader<File>>) -> Result<ConfigHeader> {
@@ -73,7 +103,14 @@ fn read_config_header(lines: &mut Lines<BufReader<File>>) -> Result<ConfigHeader
         .next()
         .transpose()?
         .ok_or_else(|| Error::Format("Failed to read scaling factor".into()))?
+        .trim()
         .parse::<f64>()?;
+
+    if scaling_factor <= 0.0 {
+        return Err(Error::Format(
+            "Only positive scaling factors are currently supported".into()
+        ));
+    }
 
     let mut cell_vectors: Vec<Vector> = Vec::new();
     for _ in 0..3 {
@@ -107,16 +144,22 @@ fn read_config_header(lines: &mut Lines<BufReader<File>>) -> Result<ConfigHeader
     let coordinate_type = lines
         .next()
         .transpose()?
-        .ok_or_else(|| Error::Format("Failed to read coordinate_type".into()))?
-        .trim()
-        .to_string();
+        .ok_or_else(|| Error::Format("Failed to read coordinate_type".into()))?;
+
+    let coordinate_type = coordinate_type
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| Error::Format("Empty coordinate type".into()))?;
 
     if coordinate_type.to_lowercase().starts_with('s') {
         todo!("Parsing POSCAR/XDATCAR with selective dynamics, not yet supported")
     }
 
-    let cell_vectors_t = cell_vectors.iter().map(nalgebra::Matrix::transpose).collect::<Vec<_>>();
-    let cell_matrix = Matrix::from_rows(&cell_vectors_t);
+    let cell_matrix = Matrix::from_columns(&[
+        cell_vectors[0],
+        cell_vectors[1],
+        cell_vectors[2],
+    ]) * scaling_factor;
     let coordinate_type: CoordinatesType = coordinate_type.parse()?;
 
     let n_atoms_per_element: Vec<(Element, usize)> = elements
@@ -134,15 +177,20 @@ fn read_config_header(lines: &mut Lines<BufReader<File>>) -> Result<ConfigHeader
         atom_count,
         cell_matrix, 
         coordinate_type, 
-        _scaling_factor: scaling_factor 
+        scaling_factor 
     })
 }
 
-fn read_positions(n_atoms: usize, lines: &mut Lines<BufReader<File>>) -> Result<Vectors> {
-    let mut positions: Vectors = Vectors::new();
+fn read_positions(
+    n_atoms: usize,
+    lines: &mut Lines<BufReader<File>>,
+    coordinate_type: CoordinatesType,
+    scaling_factor: f64,
+) -> Result<Vectors> {
+    let mut positions = Vectors::with_capacity(n_atoms);
 
     for _ in 0..n_atoms {
-        let vec: Vec<f64> = lines
+        let coords: Vec<f64> = lines
             .next()
             .transpose()?
             .ok_or_else(|| Error::Format("Failed to read ion position".into()))?
@@ -150,7 +198,23 @@ fn read_positions(n_atoms: usize, lines: &mut Lines<BufReader<File>>) -> Result<
             .map(|s| s.parse::<f64>().map_err(Into::into))
             .collect::<Result<Vec<_>>>()?;
 
-        positions.push(Vector::from_vec(vec));
+        if coords.len() != 3 {
+            return Err(Error::Format(
+                format!("Expected 3 coordinates, got {}", coords.len())
+            ));
+        }
+
+        let mut position = Vector::new(
+            coords[0],
+            coords[1],
+            coords[2],
+        );
+
+        if coordinate_type == CoordinatesType::Cartesian {
+            position *= scaling_factor;
+        }
+
+        positions.push(position);
     }
 
     Ok(positions)

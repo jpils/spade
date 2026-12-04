@@ -1,3 +1,7 @@
 target/*
 .direnv/* 
 example/spade_twin_kmeans_demo/*
+example/sto-*
+example/STOData/*
+example/res/*
+res/*

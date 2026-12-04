@@ -9,3 +9,15 @@
 6. extract observables (cross-section-averaged)
 7. block avergaging for trajectories
 8. write each observable into files in a result directory
+
+## Example
+To run spade on the example configurations run
+'''
+cd examples
+''
+and then 
+'''
+cargo run --release -p spade -- analyze --config spade-example.toml
+'''
+
+The output is saved in res/poscar_example

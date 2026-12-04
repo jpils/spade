@@ -53,6 +53,7 @@
 						toolchain
 						pkgs.bacon
 						pi.packages.${system}.default
+						pkgs.gnuplot
 					];
 
 					# Helps rust-analyzer find std sources

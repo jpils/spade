@@ -101,10 +101,9 @@ impl AsVector for Direct {
 
 impl Direct {
     pub fn new(vec: Vector) -> Result<Self> {
-        if vec.iter().any(|elem| *elem > 1.0) {
+        if !vec.iter().all(|x| x.is_finite()) {
             return Err(Error::Generic(
-                "Vector is not in direct coordinates. At least one element greater than 1!"
-                .into()
+                "Non-finite direct coordinates".into()
             ));
         }
 

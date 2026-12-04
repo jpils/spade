@@ -6,11 +6,11 @@ use crate::observables::BinnedObservable;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WindowSizes {
-    left: usize,
-    right: usize
+    pub left: usize,
+    pub right: usize
 }
 
-pub(super) fn dw_shift(op_profile: &BinnedObservable<Op>, dw_type: DWType, window_sizes: WindowSizes) -> Result<usize> {
+pub fn dw_shift(op_profile: &BinnedObservable<Op>, dw_type: DWType, window_sizes: WindowSizes) -> Result<usize> {
     let tanh_profile_entry = match dw_type {
         DWType::HH => 0,
         DWType::HT | DWType::Apb => 2
@@ -26,7 +26,7 @@ pub(super) fn dw_shift(op_profile: &BinnedObservable<Op>, dw_type: DWType, windo
     Ok(root_left)
 }
 
-pub(super) fn shift_obs<Obs>(profile: &mut BinnedObservable<Obs>, shift: usize) 
+pub fn shift_obs<Obs>(profile: &mut BinnedObservable<Obs>, shift: usize) 
     where Obs: Observable
 {
     profile.observable.rotate_left(shift);

@@ -9,6 +9,9 @@ use serde::de;
 use spade_core::{cell::{AsUnitCell, CellGeometry, UnitCellOps, reference::RefCellBuilder, simulation::{FittedSimCell, SimCell, SimCellBuilder}}, classification::{descriptor::{BDescriptor, BDescriptors, DescribedCell, calculate_descriptors}, kmeans::{Clusters, descriptor_closest_to_domain_center, k_means}}, geometry::{self, NearestNeighbors, cartesian_to_direct, n_nearest_neighbors}, optimization::grad_descent::{GradientDescentCtx, gradient_descent}, parser::Parser, types::{AsVector, Atom, Atoms, CartAtom, CartAtoms, Cartesian, CellAlignment, CoordinatesType, DWType, Direct, DirectAtom, DirectAtoms, Elements, Matrix, PermutationVariant, ReadResult, SupercellAtoms, UQuaternion, Vector, Vectors}};
 use spade_core::optimization::kabsch::{self, kabsch};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use spade_core::statistics::averaging::preprocessing::{
+    dw_shift, shift_obs, WindowSizes,
+};
 
 mod observables;
 mod averaging;
@@ -49,7 +52,7 @@ pub(crate) fn run(
             &nearest_neighbors.b_b_nns, 
             &nearest_neighbors.b_x_nns,
             sim_cells,
-            spec.analysis.fitting.n_clusters.unwrap_or(2)
+            spec.analysis.clustering.n_clusters.unwrap_or(2)
         )?;
 
         let fitted_cells = fit_sim_cells(
@@ -64,16 +67,20 @@ pub(crate) fn run(
             spec
         )?;
 
-        let observables_cross_avg = observables::cross_section_avg(
+        let mut observables_cross_avg = observables::cross_section_avg(
             observables,
             &fitted_cells,
-            spec.analysis.statistics.crosssection_bin_threshold.unwrap_or(1.0)
+            spec.analysis.statistics.crosssection_bin_threshold.unwrap_or(1.0),
         );
-        
+
+        align_profiles(&mut observables_cross_avg, spec)?;
+
         profiles.push(observables_cross_avg);
     }
 
     let avg_obs = averaging::block_averages(profiles, spec)?;
+
+    output::save_results(&avg_obs, spec)?;
 
     Ok(())
 }
@@ -164,18 +171,27 @@ fn build_simulation_cells(
 fn positions_to_direct(frame: &ReadResult) -> Result<Vec<Direct>> {
     let positions: Vec<Direct> = match frame.coordinate_type {
         CoordinatesType::Direct => {
-            frame.positions.iter()
-                .map(|pos| Direct::new(*pos))
+            frame.positions
+                .iter()
+                .map(|pos| {
+                    let wrapped = pos.map(|x| x.rem_euclid(1.0));
+                    Direct::new(wrapped)
+                })
                 .collect::<spade_core::prelude::Result<Vec<_>>>()?
         },
         CoordinatesType::Cartesian => {
             let mut positions_direct = Vec::with_capacity(frame.positions.len());
-            for pos in frame.positions.clone() {
-                let pos_cart = Cartesian::new(pos);
-                let pos_direct = cartesian_to_direct(pos_cart, &frame.cell_matrix)
-                    .with_context(|| 
-                        "Failed to convert positions from cartesian to direct!"
-                    )?;
+
+            for pos in &frame.positions {
+                let pos_cart = Cartesian::new(*pos);
+
+                let mut pos_direct = cartesian_to_direct(pos_cart, &frame.cell_matrix)
+                    .with_context(|| "Failed to convert positions from Cartesian to direct!")?;
+
+                pos_direct
+                    .as_vector_mut()
+                    .apply(|x| *x = x.rem_euclid(1.0));
+
                 positions_direct.push(pos_direct);
             }
 
@@ -320,12 +336,12 @@ fn fit_cubic_twin(
 
     let seed_cell = &clusters[0].described_cells[seeds_ids[0]].cell;
     let (first_perm, q1) = find_first_permutation(seed_cell, spec)?;
-    let (second_perm, q2) = find_second_permutation(&q1, first_perm, spec.cell.dw_type);
+    let (second_perm, _) = find_second_permutation(&q1, first_perm, spec.cell.dw_type);
 
     let n_cells = clusters.iter().fold(0, |acc, cluster| acc + cluster.described_cells.len());
     let mut fitted_cells: Vec<FittedSimCell> = Vec::with_capacity(n_cells);
 
-    for ((cluster, permutation), init_q) in clusters.into_iter().zip([first_perm, second_perm]).zip([q1, q2]) {
+    for (cluster, permutation) in clusters.into_iter().zip([first_perm, second_perm]) {
         let ref_cell = RefCellBuilder::new()
             .geometry(spec.cell.geometry)
             .permutation_variant(permutation)
@@ -457,6 +473,69 @@ fn find_first_permutation(seed_cell: &SimCell, spec: &ConfigSpec) -> Result<(Per
         3 => Ok((PermutationVariant::R270, *uquaternion)),
         _ => unreachable!("There are only 4 penmutation variants")
     }
+}
+
+fn align_profiles(
+    profiles: &mut [BinnedObservableResult],
+    spec: &ConfigSpec,
+) -> Result<()> {
+
+    let Some((left, right)) =
+        spec.analysis.statistics.sliding_window
+    else {
+        return Ok(());
+    };
+
+    let op_profile = profiles
+        .iter()
+        .find_map(|profile| match profile {
+            BinnedObservableResult::OP(op) => Some(op),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Domain-wall alignment requires an OP profile"
+            )
+        })?;
+
+    let n_bins = op_profile.observable.len();
+
+    anyhow::ensure!(
+        left > 0 && right > 0 && left < n_bins && right < n_bins,
+        "Invalid sliding-window sizes for {n_bins} bins"
+    );
+
+    let reference_bins = op_profile.bins.clone();
+
+    let shift = dw_shift(
+        op_profile,
+        spec.cell.dw_type,
+        WindowSizes { left, right },
+    )?;
+
+    for profile in profiles {
+        match profile {
+            BinnedObservableResult::OP(op) => {
+                anyhow::ensure!(
+                    op.bins == reference_bins,
+                    "OP bin grids do not match"
+                );
+
+                shift_obs(op, shift);
+            }
+
+            BinnedObservableResult::Polarization(pol) => {
+                anyhow::ensure!(
+                    pol.bins == reference_bins,
+                    "Polarization bin grids do not match"
+                );
+
+                shift_obs(pol, shift);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn fit_cubic_apb(clusters: Clusters, seeds_ids: Vec<usize>) -> Result<Vec<FittedSimCell>> {
