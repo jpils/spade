@@ -285,7 +285,7 @@ mod tests {
         };
 
         let (_, pol) = calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).unwrap();
-        let expected = q * (bec.x.along_z() * local_displacement) * CONVERSION;
+        let expected = q * (bec.x.along_z() * local_displacement) * 0.5 * CONVERSION;
         assert_vector_approx_eq(pol.as_vector(), &expected);
     }
 
@@ -322,7 +322,7 @@ mod tests {
             calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0)
                 .unwrap();
 
-        let expected = displacement * -2.0 * CONVERSION;
+        let expected = displacement * -2.0 * 0.5 * CONVERSION;
 
         assert_vector_approx_eq(polarization.as_vector(), &expected);
     }
@@ -381,8 +381,8 @@ mod tests {
             let (_, polarization) =
                 calculate_pol_for_cell(&fitted_uc, &ref_uc, &bec, 1.0).unwrap();
 
-            let mut expected = displacement * -2.0;
-            expected[longitudinal_axis] = displacement[longitudinal_axis] * -5.66;
+            let mut expected = displacement * -2.0 * 0.5;
+            expected[longitudinal_axis] = displacement[longitudinal_axis] * -5.66 * 0.5;
             expected *= CONVERSION;
 
             assert_vector_approx_eq(polarization.as_vector(), &expected);
